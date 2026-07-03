@@ -3,6 +3,7 @@ package art.arcane.profiles.engine
 import art.arcane.profiles.Notifications
 import art.arcane.profiles.ProfilesService
 import art.arcane.profiles.model.Profile
+import com.intellij.ide.ActivityTracker
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
@@ -35,6 +36,7 @@ internal data class ProfileSwitchDependencies(
     val notify: (String, NotificationType) -> Unit,
     val isApplicationDisposed: () -> Boolean,
     val pathExists: (Path) -> Boolean,
+    val markActivity: () -> Unit,
 ) {
     companion object {
         fun ide(): ProfileSwitchDependencies =
@@ -52,6 +54,7 @@ internal data class ProfileSwitchDependencies(
                 notify = Notifications::show,
                 isApplicationDisposed = { ApplicationManager.getApplication().isDisposed },
                 pathExists = { Files.isDirectory(it) },
+                markActivity = { ActivityTracker.getInstance().inc() },
             )
     }
 }
@@ -299,6 +302,7 @@ class ProfileSwitchEngine {
 
     private fun publishStatus(status: SwitchStatus) {
         _status.value = status
+        dependencies.markActivity()
     }
 
     private fun isCurrent(request: SwitchRequest): Boolean {

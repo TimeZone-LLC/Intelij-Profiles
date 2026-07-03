@@ -79,7 +79,7 @@ class FolderImportDialog private constructor(
                 .map { orgNode.getChildAt(it) as CheckedTreeNode }
                 .filter { it.isChecked }
                 .map { (it.userObject as ScannedProject).path }
-            if (paths.isNotEmpty()) result.add(Profile(org.name, null, null, paths))
+            if (paths.isNotEmpty()) result.add(Profile(org.name, null, paths))
         }
         return result
     }

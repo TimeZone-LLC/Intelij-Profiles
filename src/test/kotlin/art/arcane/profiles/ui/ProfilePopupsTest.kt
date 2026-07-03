@@ -10,7 +10,7 @@ class ProfilePopupsTest {
     @Test
     fun `row label shows switching instead of active for the target profile`() {
         val label = ProfilePopups.rowLabel(
-            Profile("Work", null, null, listOf("/a", "/b")),
+            Profile("Work", null, listOf("/a", "/b")),
             active = true,
             switching = true,
         )

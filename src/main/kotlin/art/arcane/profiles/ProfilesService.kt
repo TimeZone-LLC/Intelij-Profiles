@@ -34,13 +34,11 @@ class ProfilesService : SimplePersistentStateComponent<ProfilesService.ProfilesS
 
     class ProfileEntry : BaseState() {
         var name by string()
-        var color by string()
         var icon by string()
         var projectPaths by list<String>()
 
         fun toModel(): Profile = Profile(
             name = name.orEmpty(),
-            color = color,
             icon = icon,
             projectPaths = projectPaths.toList(),
         )
@@ -62,14 +60,12 @@ class ProfilesService : SimplePersistentStateComponent<ProfilesService.ProfilesS
     fun addProfile(
         name: String,
         paths: List<String> = emptyList(),
-        color: String? = null,
         icon: String? = null,
     ): Profile {
         require(name.isNotBlank()) { "Profile name must not be blank" }
         require(!hasProfile(name)) { "A profile named '$name' already exists" }
         val entry = ProfileEntry().apply {
             this.name = name
-            this.color = color
             this.icon = icon
             this.projectPaths = ProjectPaths.normalizeAll(paths).toMutableList()
         }
@@ -108,7 +104,7 @@ class ProfilesService : SimplePersistentStateComponent<ProfilesService.ProfilesS
             if (p.name.isBlank()) continue
             val existing = findEntry(p.name)
             if (existing == null) {
-                addProfile(p.name, p.projectPaths, p.color, p.icon)
+                addProfile(p.name, p.projectPaths, p.icon)
                 added++
             } else {
                 val current = ProjectPaths.normalizeAll(existing.projectPaths)
@@ -132,7 +128,6 @@ class ProfilesService : SimplePersistentStateComponent<ProfilesService.ProfilesS
             state.profiles.add(
                 ProfileEntry().apply {
                     name = p.name
-                    color = p.color
                     icon = p.icon
                     projectPaths = ProjectPaths.normalizeAll(p.projectPaths).toMutableList()
                 },

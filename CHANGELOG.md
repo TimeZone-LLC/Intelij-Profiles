@@ -29,19 +29,25 @@
   resource instead of a `@Internal` plugin-descriptor lookup. Only `forceCloseProjectAsync` (the
   veto-free project close, which has no public equivalent) remains, on all supported builds.
 - Rewrote the profile-switch engine around a strictly serial reconcile pass.
-- Rebuilt the main-toolbar widget on the public `CustomComponentAction` (was the impl-package
-  `ExpandableComboAction`), with a live subscription to switch state and a capped width. Window focus now
-  uses the public `WindowManager` instead of the internal `ProjectUtil.focusProjectWindow`. The only
-  remaining internal-API calls are the veto-free close and the forced-new-frame open (no public
-  equivalent on 253+), isolated in `engine/ProjectWindows.kt` and each guarded by a public fallback.
+- Window focus now uses the public `WindowManager` instead of the internal `ProjectUtil.focusProjectWindow`.
+  The main-toolbar widget keeps its native `ExpandableComboAction` combo look, now rendering a
+  width-capped label so a long name/emoji can't crowd its neighbours. The only internal-API call the
+  Marketplace verifier reports is the veto-free `forceCloseProjectAsync` (no public equivalent on 253+),
+  isolated in `engine/ProjectWindows.kt` with a public `closeAndDispose` fallback; the forced-new-frame
+  open path also carries public fallbacks.
 
 ### Fixed
 - Switching a profile no longer garbles the main toolbar / project tabs when the profile has many
   projects. The switch engine now opens and closes projects one at a time (awaiting each window's frame
   settle before the next), matching how the platform itself reopens multiple projects, instead of firing
   up to 32 concurrent opens/closes that raced frame and tab construction.
-- The toolbar widget no longer sticks on "Switching..." after a switch completes, and a long profile
-  name or emoji can no longer blow out the widget width and crowd the Project/Branch widgets.
+- A long profile name or emoji can no longer blow out the toolbar widget width and crowd the
+  Project/Branch widgets (the widget label is width-capped).
+
+### Removed
+- Per-profile color. The color picker did nothing useful, so the whole color feature was removed — the
+  settings color selector, the stored `color` field, and the JSON `color` key. Profiles keep their
+  name, icon/emoji, and projects.
 
 ## 1.0.1 - 2026-06-29
 

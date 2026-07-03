@@ -44,7 +44,7 @@ class ProfilesServiceTest {
         val svc = service()
         svc.addProfile("Old")
         svc.activeProfileName = "Old"
-        svc.replaceAll(listOf(Profile("New", null, null, listOf("/x"))))
+        svc.replaceAll(listOf(Profile("New", null, listOf("/x"))))
         assertFalse(svc.hasProfile("Old"))
         assertTrue(svc.hasProfile("New"))
         assertNull(svc.activeProfileName)
@@ -55,25 +55,23 @@ class ProfilesServiceTest {
         val svc = service()
         svc.addProfile("Keep")
         svc.activeProfileName = "Keep"
-        svc.replaceAll(listOf(Profile("Keep", null, null, listOf("/y"))))
+        svc.replaceAll(listOf(Profile("Keep", null, listOf("/y"))))
         assertEquals("Keep", svc.activeProfileName)
     }
 
     @Test
-    fun `addProfile stores color and icon`() {
+    fun `addProfile stores icon`() {
         val svc = service()
-        svc.addProfile("Work", listOf("/w"), color = "3B82F6", icon = "star")
+        svc.addProfile("Work", listOf("/w"), icon = "star")
         val p = svc.profiles.first()
-        assertEquals("3B82F6", p.color)
         assertEquals("star", p.icon)
     }
 
     @Test
-    fun `replaceAll preserves color and icon`() {
+    fun `replaceAll preserves icon`() {
         val svc = service()
-        svc.replaceAll(listOf(Profile("A", "FF0000", "home", listOf("/a"))))
+        svc.replaceAll(listOf(Profile("A", "home", listOf("/a"))))
         val p = svc.profiles.first()
-        assertEquals("FF0000", p.color)
         assertEquals("home", p.icon)
     }
 
@@ -98,8 +96,8 @@ class ProfilesServiceTest {
         svc.addProfile("Org", listOf("/org/a"))
         val result = svc.importMerge(
             listOf(
-                Profile("Org", null, null, listOf("/org/a/", "/org/b")), // /org/a already present
-                Profile("Fresh", "00FF00", "star", listOf("/fresh/x")),
+                Profile("Org", null, listOf("/org/a/", "/org/b")), // /org/a already present
+                Profile("Fresh", "star", listOf("/fresh/x")),
             ),
         )
         assertEquals(1, result.added)

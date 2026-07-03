@@ -31,7 +31,7 @@ class ProfileSwitchEngineTest {
         val engine = engine(scope, windows, store)
 
         try {
-            engine.requestSwitch(Profile("Next", null, null, listOf("/next")))
+            engine.requestSwitch(Profile("Next", null, listOf("/next")))
 
             awaitUntil {
                 windows.hasOpen("/next") &&
@@ -64,7 +64,7 @@ class ProfileSwitchEngineTest {
         val engine = engine(scope, windows, store, notifications)
 
         try {
-            engine.requestSwitch(Profile("Next", null, null, listOf("/primary", "/secondary")))
+            engine.requestSwitch(Profile("Next", null, listOf("/primary", "/secondary")))
 
             awaitUntil { engine.status.value == SwitchStatus.Idle("Next") }
 
@@ -91,7 +91,7 @@ class ProfileSwitchEngineTest {
         val engine = engine(scope, windows, store)
 
         try {
-            engine.requestSwitch(Profile("Next", null, null, listOf("/primary", "/secondary")))
+            engine.requestSwitch(Profile("Next", null, listOf("/primary", "/secondary")))
 
             awaitUntil {
                 windows.hasOpen("/primary") &&
@@ -131,7 +131,7 @@ class ProfileSwitchEngineTest {
         val engine = engine(scope, windows, store)
 
         try {
-            engine.requestSwitch(Profile("Next", null, null, listOf("/primary", "/secondary")))
+            engine.requestSwitch(Profile("Next", null, listOf("/primary", "/secondary")))
 
             awaitUntil {
                 windows.closeStarted("/old-a") &&
@@ -174,7 +174,7 @@ class ProfileSwitchEngineTest {
         val engine = engine(scope, windows, store, notifications)
 
         try {
-            engine.requestSwitch(Profile("Next", null, null, listOf("/primary", "/secondary")))
+            engine.requestSwitch(Profile("Next", null, listOf("/primary", "/secondary")))
 
             awaitUntil { notifications.any { it.first.contains("did not fully apply") } }
             awaitUntil { engine.status.value == SwitchStatus.Idle("Old") }
@@ -201,7 +201,7 @@ class ProfileSwitchEngineTest {
         val engine = engine(scope, windows, store, notifications)
 
         try {
-            engine.requestSwitch(Profile("Next", null, null, listOf("/primary", "/secondary")))
+            engine.requestSwitch(Profile("Next", null, listOf("/primary", "/secondary")))
 
             awaitUntil { notifications.any { it.first.contains("did not fully apply") } }
             awaitUntil { engine.status.value == SwitchStatus.Idle("Old") }
@@ -228,13 +228,13 @@ class ProfileSwitchEngineTest {
         val engine = engine(scope, windows, store)
 
         try {
-            engine.requestSwitch(Profile("B", null, null, listOf("/b")))
+            engine.requestSwitch(Profile("B", null, listOf("/b")))
             awaitUntil {
                 windows.hasOpen("/b") &&
                     (engine.status.value as? SwitchStatus.Switching)?.targetProfileName == "B"
             }
 
-            engine.requestSwitch(Profile("C", null, null, listOf("/c")))
+            engine.requestSwitch(Profile("C", null, listOf("/c")))
             awaitUntil {
                 windows.hasOpen("/c") &&
                     (engine.status.value as? SwitchStatus.Switching)?.targetProfileName == "C"
@@ -264,7 +264,7 @@ class ProfileSwitchEngineTest {
             val engine = engine(scope, windows, store)
 
             engine.requestSwitch(
-                Profile("Work", null, null, listOf("/p/a", "/p/b", "/p/c", "/p/d", "/p/e", "/p/f")),
+                Profile("Work", null, listOf("/p/a", "/p/b", "/p/c", "/p/d", "/p/e", "/p/f")),
             )
             awaitUntil { store.activeProfileName == "Work" }
 
@@ -294,6 +294,7 @@ class ProfileSwitchEngineTest {
                 notify = { content, type -> notifications.add(content to type) },
                 isApplicationDisposed = { false },
                 pathExists = { windows.exists(it) },
+                markActivity = {},
             ),
         )
 

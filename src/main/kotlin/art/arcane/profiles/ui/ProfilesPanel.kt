@@ -14,8 +14,6 @@ import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.Messages
 import com.intellij.ui.CollectionListModel
 import com.intellij.ui.ColoredListCellRenderer
-import com.intellij.ui.ColorPanel
-import com.intellij.ui.ColorUtil
 import com.intellij.ui.JBSplitter
 import com.intellij.ui.SimpleListCellRenderer
 import com.intellij.ui.SimpleTextAttributes
@@ -39,7 +37,7 @@ import javax.swing.event.DocumentEvent
 import javax.swing.event.DocumentListener
 
 /**
- * Master/detail editor for profiles: name, color, icon (a built-in icon or a typed emoji), and the
+ * Master/detail editor for profiles: name, icon (a built-in icon or a typed emoji), and the
  * project list, plus reorder/duplicate, missing-folder cleanup, and JSON/folder import-export. Edits
  * a working copy and writes back to [ProfilesService] only on [apply].
  */
@@ -47,11 +45,10 @@ class ProfilesPanel {
 
     private class Editable(
         var name: String,
-        var color: String?,
         var icon: String?,
         val paths: MutableList<String>,
     ) {
-        fun renderModel(): Profile = Profile(name, color, icon, emptyList())
+        fun renderModel(): Profile = Profile(name, icon, emptyList())
     }
 
     private val service = ProfilesService.getInstance()
@@ -101,7 +98,6 @@ class ProfilesPanel {
     }
 
     private val nameField = JBTextField()
-    private val colorPanel = ColorPanel()
     private val iconCombo = ComboBox<ProfileIcon?>(arrayOf<ProfileIcon?>(null, *ProfileIcon.entries.toTypedArray())).apply {
         renderer = object : SimpleListCellRenderer<ProfileIcon?>() {
             override fun customize(list: JList<out ProfileIcon?>, value: ProfileIcon?, index: Int, selected: Boolean, hasFocus: Boolean) {
@@ -143,7 +139,6 @@ class ProfilesPanel {
             override fun removeUpdate(e: DocumentEvent) = onNameEdited()
             override fun changedUpdate(e: DocumentEvent) = onNameEdited()
         })
-        colorPanel.addActionListener { syncColor() }
         iconCombo.addActionListener { onIconComboChanged() }
         emojiField.document.addDocumentListener(object : DocumentListener {
             override fun insertUpdate(e: DocumentEvent) = onEmojiEdited()
@@ -167,7 +162,6 @@ class ProfilesPanel {
 
         val detail = FormBuilder.createFormBuilder()
             .addLabeledComponent("Name:", nameField)
-            .addLabeledComponent("Color:", colorPanel)
             .addLabeledComponent("Icon:", iconCombo)
             .addLabeledComponent("Emoji:", emojiField)
             .addComponentFillVertically(projectsBox, 8)
@@ -202,14 +196,12 @@ class ProfilesPanel {
             val selected = current
             if (selected == null) {
                 nameField.text = ""
-                colorPanel.selectedColor = null
                 iconCombo.selectedItem = null
                 emojiField.text = ""
                 pathsModel.removeAll()
                 setDetailEnabled(false)
             } else {
                 nameField.text = selected.name
-                colorPanel.selectedColor = ProfilePresentation.colorFromHex(selected.color)
                 val builtin = ProfileIcon.byKey(selected.icon)
                 iconCombo.selectedItem = builtin
                 emojiField.text = if (builtin == null && !selected.icon.isNullOrBlank()) selected.icon else ""
@@ -225,13 +217,6 @@ class ProfilesPanel {
         if (loading) return
         val selected = current ?: return
         selected.name = nameField.text.trim()
-        profilesList.repaint()
-    }
-
-    private fun syncColor() {
-        if (loading) return
-        val selected = current ?: return
-        selected.color = colorPanel.selectedColor?.let { ColorUtil.toHex(it) }
         profilesList.repaint()
     }
 
@@ -270,7 +255,7 @@ class ProfilesPanel {
     // ---- profile add/remove/reorder/duplicate ----
 
     private fun addProfile() {
-        val entry = Editable(nextNumberedName(), null, null, mutableListOf())
+        val entry = Editable(nextNumberedName(), null, mutableListOf())
         profilesModel.add(entry)
         profilesList.selectedIndex = profilesModel.size - 1
     }
@@ -293,7 +278,7 @@ class ProfilesPanel {
 
     private fun duplicateProfile() {
         val src = profilesList.selectedValue ?: return
-        val copy = Editable(uniqueName(src.name.ifBlank { "Profile" }), src.color, src.icon, src.paths.toMutableList())
+        val copy = Editable(uniqueName(src.name.ifBlank { "Profile" }), src.icon, src.paths.toMutableList())
         profilesModel.add(copy)
         profilesList.selectedIndex = profilesModel.size - 1
     }
@@ -380,7 +365,7 @@ class ProfilesPanel {
     private fun addImportedProfiles(incoming: List<Profile>) {
         for (p in incoming) {
             val name = uniqueName(p.name.ifBlank { "Profile" })
-            profilesModel.add(Editable(name, p.color, p.icon, p.projectPaths.toMutableList()))
+            profilesModel.add(Editable(name, p.icon, p.projectPaths.toMutableList()))
         }
         if (profilesList.selectedIndex < 0 && profilesModel.size > 0) {
             profilesList.selectedIndex = profilesModel.size - 1
@@ -409,11 +394,10 @@ class ProfilesPanel {
         loading = true
         try {
             profilesModel.replaceAll(
-                service.profiles.map { Editable(it.name, it.color, it.icon, it.projectPaths.toMutableList()) },
+                service.profiles.map { Editable(it.name, it.icon, it.projectPaths.toMutableList()) },
             )
             current = null
             nameField.text = ""
-            colorPanel.selectedColor = null
             iconCombo.selectedItem = null
             emojiField.text = ""
             pathsModel.removeAll()
@@ -432,12 +416,11 @@ class ProfilesPanel {
     private fun toProfiles(): List<Profile> =
         (0 until profilesModel.size).map { index ->
             val entry = profilesModel.getElementAt(index)
-            Profile(entry.name.trim(), entry.color, entry.icon, ProjectPaths.normalizeAll(entry.paths))
+            Profile(entry.name.trim(), entry.icon, ProjectPaths.normalizeAll(entry.paths))
         }
 
     private fun setDetailEnabled(enabled: Boolean) {
         nameField.isEnabled = enabled
-        colorPanel.isEnabled = enabled
         iconCombo.isEnabled = enabled
         emojiField.isEnabled = enabled
         pathsList.isEnabled = enabled

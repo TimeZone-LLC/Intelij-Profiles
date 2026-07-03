@@ -9,10 +9,10 @@ import org.junit.Test
 class ProfilesJsonTest {
 
     @Test
-    fun `round-trips profiles with colors, icons, and multiple paths`() {
+    fun `round-trips profiles with icons and multiple paths`() {
         val profiles = listOf(
-            Profile("Work", "3B82F6", "star", listOf("/work/a", "/work/b")),
-            Profile("Home", null, null, listOf("/home/x")),
+            Profile("Work", "star", listOf("/work/a", "/work/b")),
+            Profile("Home", null, listOf("/home/x")),
         )
         assertEquals(profiles, ProfilesJson.decode(ProfilesJson.encode(profiles)))
     }
@@ -20,8 +20,8 @@ class ProfilesJsonTest {
     @Test
     fun `round-trips tricky names, emoji icons, and empty path lists`() {
         val profiles = listOf(
-            Profile("Client \"Acme\" \\ R&D", "FF0000", "🚀", emptyList()),
-            Profile("emoji name 🎉", null, "home", listOf("C:\\repos\\win")),
+            Profile("Client \"Acme\" \\ R&D", "🚀", emptyList()),
+            Profile("emoji name 🎉", "home", listOf("C:\\repos\\win")),
         )
         assertEquals(profiles, ProfilesJson.decode(ProfilesJson.encode(profiles)))
     }
@@ -34,6 +34,6 @@ class ProfilesJsonTest {
     @Test
     fun `tolerates objects missing optional fields`() {
         val decoded = ProfilesJson.decode("""[{"name":"Bare"}]""")
-        assertEquals(listOf(Profile("Bare", null, null, emptyList())), decoded)
+        assertEquals(listOf(Profile("Bare", null, emptyList())), decoded)
     }
 }

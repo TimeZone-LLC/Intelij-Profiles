@@ -9,7 +9,7 @@ import org.junit.Test
 class ProfilePresentationTest {
 
     private fun profile(name: String, icon: String? = null) =
-        Profile(name = name, color = null, icon = icon, projectPaths = emptyList())
+        Profile(name = name, icon = icon, projectPaths = emptyList())
 
     @Test
     fun shortNameIsReturnedUnchanged() {
