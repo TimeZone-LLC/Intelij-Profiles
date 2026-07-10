@@ -11,14 +11,27 @@ class TargetResolverTest {
     @Test
     fun `resolve dedups by canonical key and preserves order`() {
         val resolved = TargetResolver.resolve(listOf("/a", "/a/", "/b")) { true }
-        assertEquals(listOf("/a", "/b"), resolved.targets.map { it.toString() })
+        assertEquals(listOf("/a", "/b"), resolved.targetsByKey.values.map { it.toString() })
         assertTrue(resolved.missing.isEmpty())
+    }
+
+    @Test
+    fun `resolve exposes canonical keys in profile order`() {
+        val resolved = TargetResolver.resolve(listOf("/b", "/a")) { true }
+        assertEquals(listOf("/b", "/a"), resolved.targetsByKey.keys.toList())
+    }
+
+    @Test
+    fun `resolve maps each key to its first path spelling`() {
+        val resolved = TargetResolver.resolve(listOf("/a/.", "/a")) { true }
+        assertEquals(1, resolved.targetsByKey.size)
+        assertEquals("/a/.", resolved.targetsByKey.values.single().toString())
     }
 
     @Test
     fun `resolve partitions missing paths`() {
         val resolved = TargetResolver.resolve(listOf("/exists", "/gone")) { it.toString() == "/exists" }
-        assertEquals(listOf("/exists"), resolved.targets.map { it.toString() })
+        assertEquals(listOf("/exists"), resolved.targetsByKey.values.map { it.toString() })
         assertEquals(listOf("/gone"), resolved.missing)
     }
 

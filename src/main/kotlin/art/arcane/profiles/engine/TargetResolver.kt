@@ -18,8 +18,12 @@ internal fun canonicalKey(path: Path): String =
 
 /** Result of resolving a profile's raw stored paths against the filesystem. */
 internal data class ResolvedTarget(
-    /** Existing project directories, de-duplicated by canonical key, original order preserved. */
-    val targets: List<Path>,
+    /**
+     * Canonical key -> first Path spelling that resolved to it, profile order preserved (the first
+     * entry is the primary). Keys are computed exactly once here, on the resolver's IO dispatcher,
+     * so the engine never re-resolves a target path.
+     */
+    val targetsByKey: LinkedHashMap<String, Path>,
     /** Raw paths that don't exist on disk (reported to the user, never opened). */
     val missing: List<String>,
 )
@@ -28,19 +32,16 @@ internal data class ResolvedTarget(
 internal object TargetResolver {
 
     fun resolve(rawPaths: List<String>, exists: (Path) -> Boolean): ResolvedTarget {
-        val targets = ArrayList<Path>()
+        val targetsByKey = LinkedHashMap<String, Path>()
         val missing = ArrayList<String>()
-        val seen = HashSet<String>()
         for (raw in rawPaths) {
             val nio = runCatching { Path.of(raw) }.getOrNull()
             if (nio == null || !exists(nio)) {
                 missing.add(raw)
                 continue
             }
-            if (seen.add(canonicalKey(nio))) {
-                targets.add(nio)
-            }
+            targetsByKey.putIfAbsent(canonicalKey(nio), nio)
         }
-        return ResolvedTarget(targets, missing)
+        return ResolvedTarget(targetsByKey, missing)
     }
 }

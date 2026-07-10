@@ -280,6 +280,152 @@ class ProfileSwitchEngineTest {
         }
     }
 
+    @Test
+    fun `vetoed close reports non-convergence and keeps the active profile`() = runBlocking {
+        val windows = FakeWindows(
+            existingPaths = setOf("/old", "/primary"),
+            initialProjects = listOf(FakeProject("old", "/old")),
+            closeRefusals = setOf("/old"),
+        )
+        val store = FakeStore(activeProfileName = "Old", profileNames = setOf("Old", "Next"))
+        val notifications = mutableListOf<Pair<String, NotificationType>>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val engine = engine(scope, windows, store, notifications)
+
+        try {
+            engine.requestSwitch(Profile("Next", null, listOf("/primary")))
+
+            awaitUntil { notifications.any { it.first.contains("did not fully apply") } }
+            awaitUntil { engine.status.value == SwitchStatus.Idle("Old") }
+
+            assertEquals("Old", store.activeProfileName)
+            assertTrue(windows.hasOpen("/old"))
+            assertTrue(windows.hasOpen("/primary"))
+            assertTrue(notifications.any { it.first.contains("1 not closed") })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `vetoed close is attempted only once per switch`() = runBlocking {
+        val windows = FakeWindows(
+            existingPaths = setOf("/old", "/primary"),
+            initialProjects = listOf(FakeProject("old", "/old")),
+            closeRefusals = setOf("/old"),
+        )
+        val store = FakeStore(activeProfileName = "Old", profileNames = setOf("Old", "Next"))
+        val notifications = mutableListOf<Pair<String, NotificationType>>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val engine = engine(scope, windows, store, notifications)
+
+        try {
+            engine.requestSwitch(Profile("Next", null, listOf("/primary")))
+
+            awaitUntil { engine.status.value == SwitchStatus.Idle("Old") }
+
+            assertEquals(1, windows.closeAttemptCounts["/old"])
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `ground truth scans do not scale with operation count`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val existing = setOf("/p/a", "/p/b", "/p/c", "/p/d", "/p/e", "/p/f", "/x/old1", "/x/old2")
+            val initial = listOf(FakeProject("old1", "/x/old1"), FakeProject("old2", "/x/old2"))
+            val windows = FakeWindows(existingPaths = existing, initialProjects = initial)
+            val store = FakeStore(activeProfileName = null, profileNames = setOf("Work"))
+            val engine = engine(scope, windows, store)
+
+            engine.requestSwitch(
+                Profile("Work", null, listOf("/p/a", "/p/b", "/p/c", "/p/d", "/p/e", "/p/f")),
+            )
+            awaitUntil { store.activeProfileName == "Work" }
+
+            // One scan per pass (work pass + convergence pass), independent of the 8 operations.
+            assertTrue(
+                "openByKeyCalls=${windows.openByKeyCalls}",
+                windows.openByKeyCalls <= 3,
+            )
+            assertTrue(
+                "liveProjectsCalls=${windows.liveProjectsCalls}",
+                windows.liveProjectsCalls <= 3,
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `progress counts update incrementally as operations complete`() = runBlocking {
+        val closeOldA = CompletableDeferred<Unit>()
+        val closeOldB = CompletableDeferred<Unit>()
+        val windows = FakeWindows(
+            existingPaths = setOf("/old-a", "/old-b", "/primary"),
+            initialProjects = listOf(
+                FakeProject("old-a", "/old-a"),
+                FakeProject("old-b", "/old-b"),
+            ),
+            closeGates = mutableMapOf(
+                "/old-a" to closeOldA,
+                "/old-b" to closeOldB,
+            ),
+        )
+        val store = FakeStore(activeProfileName = null, profileNames = setOf("Solo"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val engine = engine(scope, windows, store)
+
+        try {
+            engine.requestSwitch(Profile("Solo", null, listOf("/primary")))
+
+            awaitUntil { (engine.status.value as? SwitchStatus.Switching)?.closingCount == 2 }
+            assertEquals(1, (engine.status.value as SwitchStatus.Switching).openedCount)
+
+            closeOldA.complete(Unit)
+            awaitUntil { (engine.status.value as? SwitchStatus.Switching)?.closingCount == 1 }
+            assertEquals(1, (engine.status.value as SwitchStatus.Switching).openedCount)
+
+            closeOldB.complete(Unit)
+            awaitUntil { engine.status.value == SwitchStatus.Idle("Solo") }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `superseding switch retries a cancelled close without concurrent closes`() = runBlocking {
+        val closeOld = CompletableDeferred<Unit>()
+        val windows = FakeWindows(
+            existingPaths = setOf("/old", "/b", "/c"),
+            initialProjects = listOf(FakeProject("old", "/old")),
+            closeGates = mutableMapOf("/old" to closeOld),
+        )
+        val store = FakeStore(activeProfileName = "Old", profileNames = setOf("Old", "B", "C"))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val engine = engine(scope, windows, store)
+
+        try {
+            engine.requestSwitch(Profile("B", null, listOf("/b")))
+            awaitUntil { windows.closeStarted("/old") }
+
+            engine.requestSwitch(Profile("C", null, listOf("/c")))
+            awaitUntil { windows.hasOpen("/c") }
+
+            closeOld.complete(Unit)
+            awaitUntil { engine.status.value == SwitchStatus.Idle("C") }
+
+            assertEquals("C", store.activeProfileName)
+            assertFalse(windows.hasOpen("/old"))
+            assertEquals(2, windows.closeAttemptCounts["/old"])
+            assertEquals(1, windows.maxConcurrentCloses)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun engine(
         scope: CoroutineScope,
         windows: FakeWindows,
@@ -294,7 +440,6 @@ class ProfileSwitchEngineTest {
                 notify = { content, type -> notifications.add(content to type) },
                 isApplicationDisposed = { false },
                 pathExists = { windows.exists(it) },
-                markActivity = {},
             ),
         )
 
@@ -327,6 +472,7 @@ class ProfileSwitchEngineTest {
         initialProjects: List<FakeProject> = emptyList(),
         private val openFailures: Set<String> = emptySet(),
         private val closeGates: MutableMap<String, CompletableDeferred<Unit>> = mutableMapOf(),
+        private val closeRefusals: Set<String> = emptySet(),
     ) : ProjectWindowGateway {
         private val projects = initialProjects.toMutableList()
         val closedKeys = mutableListOf<String>()
@@ -339,17 +485,26 @@ class ProfileSwitchEngineTest {
         var maxConcurrentCloses = 0
         var firstOpenedKey: String? = null
 
+        // Scan instrumentation: ground truth must be read per pass, not per operation.
+        var openByKeyCalls = 0
+        var liveProjectsCalls = 0
+        val closeAttemptCounts = mutableMapOf<String, Int>()
+
         fun exists(path: Path): Boolean = path.toString() in existingPaths
 
         fun hasOpen(key: String): Boolean = projects.any { !it.isDisposed && it.key == key }
 
         fun closeStarted(key: String): Boolean = synchronized(closeStartedKeys) { key in closeStartedKeys }
 
-        override fun liveProjects(): List<ProjectWindowHandle> = projects.filterNot { it.isDisposed }
+        override fun liveProjects(): List<ProjectWindowHandle> {
+            liveProjectsCalls++
+            return projects.filterNot { it.isDisposed }
+        }
 
         override fun keyOf(project: ProjectWindowHandle): String? = (project as? FakeProject)?.key
 
         override fun openByKey(): Map<String, ProjectWindowHandle> {
+            openByKeyCalls++
             val open = LinkedHashMap<String, ProjectWindowHandle>()
             for (project in projects) {
                 if (project.isDisposed) continue
@@ -359,12 +514,11 @@ class ProfileSwitchEngineTest {
             return open
         }
 
-        override suspend fun openInOwnFrameAsync(path: Path): ProjectWindowHandle? {
+        override suspend fun openInOwnFrame(path: Path, key: String): ProjectWindowHandle? {
             openInFlight++
             maxConcurrentOpens = maxOf(maxConcurrentOpens, openInFlight)
             try {
                 kotlinx.coroutines.yield()
-                val key = path.toString()
                 projects.firstOrNull { !it.isDisposed && it.key == key }?.let { return it }
                 if (key in openFailures) return null
                 val project = FakeProject(path.fileName?.toString() ?: key, key)
@@ -376,20 +530,22 @@ class ProfileSwitchEngineTest {
             }
         }
 
-        override suspend fun closeProject(project: ProjectWindowHandle): Boolean {
+        override suspend fun close(project: ProjectWindowHandle): CloseOutcome {
             closeInFlight++
             maxConcurrentCloses = maxOf(maxConcurrentCloses, closeInFlight)
             try {
                 kotlinx.coroutines.yield()
-                val fake = project as? FakeProject ?: return false
+                val fake = project as? FakeProject ?: return CloseOutcome.Refused
                 val closeKey = fake.key ?: fake.name
                 synchronized(closeStartedKeys) {
                     closeStartedKeys.add(closeKey)
                 }
+                closeAttemptCounts[closeKey] = (closeAttemptCounts[closeKey] ?: 0) + 1
                 closeGates[closeKey]?.await()
+                if (closeKey in closeRefusals) return CloseOutcome.Refused
                 fake.dispose()
                 closedKeys.add(closeKey)
-                return true
+                return CloseOutcome.Closed
             } finally {
                 closeInFlight--
             }

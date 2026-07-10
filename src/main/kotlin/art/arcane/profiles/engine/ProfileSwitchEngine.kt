@@ -3,7 +3,6 @@ package art.arcane.profiles.engine
 import art.arcane.profiles.Notifications
 import art.arcane.profiles.ProfilesService
 import art.arcane.profiles.model.Profile
-import com.intellij.ide.ActivityTracker
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
@@ -19,7 +18,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import java.nio.file.Files
 import java.nio.file.Path
@@ -36,7 +34,6 @@ internal data class ProfileSwitchDependencies(
     val notify: (String, NotificationType) -> Unit,
     val isApplicationDisposed: () -> Boolean,
     val pathExists: (Path) -> Boolean,
-    val markActivity: () -> Unit,
 ) {
     companion object {
         fun ide(): ProfileSwitchDependencies =
@@ -54,7 +51,6 @@ internal data class ProfileSwitchDependencies(
                 notify = Notifications::show,
                 isApplicationDisposed = { ApplicationManager.getApplication().isDisposed },
                 pathExists = { Files.isDirectory(it) },
-                markActivity = { ActivityTracker.getInstance().inc() },
             )
     }
 }
@@ -64,10 +60,16 @@ internal data class ProfileSwitchDependencies(
  *
  * A switch publishes a single desired profile; one long-lived consumer drives the live set of open
  * projects toward that profile's project set: it re-reads ground truth each pass, opens/focuses the
- * primary first, closes extras in batches, then opens remaining targets in batches. Rapid
+ * primary first, closes extras one at a time, then opens remaining targets one at a time. Rapid
  * switching coalesces to the last pick (StateFlow + collectLatest) and cancels the superseded pass.
  * The primary is opened before anything is closed, so the open-window count never hits zero (no IDE
  * quit / Welcome flash); if the primary can't open, nothing is closed.
+ *
+ * Each pass takes ONE ground-truth scan and then maintains it as a ledger while it works, so
+ * progress updates cost nothing; canonical keys are resolved once per target and cached per open
+ * project. Closes use the standard public close path and can be REFUSED (a canClose veto, unsaved
+ * state the user declines to drop); a refusal is sticky for the current switch — never re-prompted —
+ * and surfaces as a "did not fully apply" warning while the active profile stays unchanged.
  *
  * Switching to an EMPTY profile (no projects, or none that still exist) leaves the open windows
  * unchanged and notifies — it never closes everything to nothing. The active profile label is
@@ -132,8 +134,7 @@ class ProfileSwitchEngine {
         }
         if (!isCurrent(request)) return
 
-        val targets = resolved.targets
-        if (targets.isEmpty()) {
+        if (resolved.targetsByKey.isEmpty()) {
             // An empty profile (or one whose paths are all gone) must NOT close your open windows —
             // switching to "nothing" and emptying the IDE is never useful. Leave the windows as they
             // are and explain.
@@ -153,7 +154,7 @@ class ProfileSwitchEngine {
 
         if (resolved.missing.isNotEmpty()) notifyMissing(profile.name, resolved.missing)
 
-        val result = reconcilePasses(request, profile.name, targets)
+        val result = reconcilePasses(request, profile.name, resolved.targetsByKey)
         if (!isCurrent(request)) return
         if (result.converged) {
             commitActive(profile.name)
@@ -174,40 +175,70 @@ class ProfileSwitchEngine {
     private suspend fun reconcilePasses(
         request: SwitchRequest,
         profileName: String,
-        targets: List<Path>,
+        targetByKey: LinkedHashMap<String, Path>,
     ): ConvergenceResult {
-        // Map each target to its canonical key once (first spelling wins), preserving order.
-        val targetByKey = LinkedHashMap<String, Path>()
-        for (target in targets) targetByKey.putIfAbsent(canonicalKey(target), target)
-        val targetKeys = targetByKey.keys.toList()
-        val primaryKey = targetKeys.first()
-        val primaryPath = targetByKey.getValue(primaryKey)
-        publishSwitchingSnapshot(request, profileName, targetKeys)
+        val targetKeys: List<String> = targetByKey.keys.toList()
+        val primaryKey: String = targetKeys.first()
+        val primaryPath: Path = targetByKey.getValue(primaryKey)
+
+        // Sticky for this switch request: a refused close is never re-attempted (no modal spam
+        // across passes). A new requestSwitch starts with clean slates.
+        val refusedCloseKeys = HashSet<String>()
+        val refusedNullKey = HashSet<ProjectWindowHandle>()
 
         repeat(MAX_PASSES) {
-            val openByKey = dependencies.windows.openByKey()
+            // The pass's SINGLE ground-truth scan; openByKey then serves as the pass's mutable
+            // ledger, updated as opens/closes complete (level-triggered freshness comes from the
+            // next pass's re-scan, not from re-scanning per operation).
+            val openByKey = LinkedHashMap(dependencies.windows.openByKey())
+            val nullKeyExtras = dependencies.windows.liveProjects()
+                .filter { dependencies.windows.keyOf(it) == null }
             val plan = ReconcilePlanner.plan(targetKeys, openByKey.keys)
-            val nullKeyExtras = dependencies.windows.liveProjects().filter { dependencies.windows.keyOf(it) == null }
 
-            if (plan.converged && nullKeyExtras.isEmpty()) {
-                openByKey[primaryKey]?.let { dependencies.windows.focus(it) }
-                return ConvergenceResult(emptyList(), emptyList())
+            val pendingCloseKeys = plan.toCloseKeys.filter { it !in refusedCloseKeys }
+            val pendingNullExtras = nullKeyExtras.filter { it !in refusedNullKey }
+            if (plan.toOpenKeys.isEmpty() && pendingCloseKeys.isEmpty() && pendingNullExtras.isEmpty()) {
+                // Nothing actionable left. Either truly converged, or only refused closes remain —
+                // report ground truth from this pass's scan either way.
+                val stillExtra = plan.toCloseKeys + nullKeyExtras.map { it.name }
+                if (stillExtra.isEmpty()) {
+                    openByKey[primaryKey]?.let { dependencies.windows.focus(it) }
+                }
+                return ConvergenceResult(emptyList(), stillExtra)
             }
 
             // PHASE A — open/focus the primary FIRST. If it can't open, leave every window untouched
             // this pass (never close anything without the new primary live) and retry next pass.
-            val primary = openByKey[primaryKey] ?: dependencies.windows.openInOwnFrameAsync(primaryPath)
+            val primary = openByKey[primaryKey] ?: dependencies.windows.openInOwnFrame(primaryPath, primaryKey)
             if (primary == null || primary.isDisposed) {
                 log.warn("Profiles: could not open primary $primaryPath; leaving windows unchanged this pass")
                 return@repeat
             }
+            openByKey[primaryKey] = primary
             dependencies.windows.focus(primary)
-            publishSwitchingSnapshot(request, profileName, targetKeys)
 
-            // PHASES B-D under a progress indicator hosted on the PRIMARY (a surviving target), so the
+            val progress = PassProgress(
+                opened = targetKeys.count { it in openByKey },
+                closing = pendingCloseKeys.size + pendingNullExtras.size,
+            )
+            publishSwitching(request, profileName, targetKeys.size, progress)
+
+            // PHASES B-C under a progress indicator hosted on the PRIMARY (a surviving target), so the
             // progress can never abort its own switch by hosting on a project we're about to close.
+            val state = PassState(
+                targetByKey = targetByKey,
+                primaryKey = primaryKey,
+                primary = primary,
+                openByKey = openByKey,
+                plan = plan,
+                pendingCloseKeys = pendingCloseKeys,
+                pendingNullExtras = pendingNullExtras,
+                refusedCloseKeys = refusedCloseKeys,
+                refusedNullKey = refusedNullKey,
+                progress = progress,
+            )
             dependencies.windows.withSwitchProgress(primary, "Switching to $profileName") {
-                applyPass(request, profileName, targetByKey, primaryKey, primary)
+                applyPass(request, profileName, state)
             }
         }
 
@@ -218,49 +249,48 @@ class ProfileSwitchEngine {
         return result
     }
 
-    private suspend fun applyPass(
-        request: SwitchRequest,
-        profileName: String,
-        targetByKey: Map<String, Path>,
-        primaryKey: String,
-        primary: ProjectWindowHandle,
-    ) {
-        // Re-derive from fresh ground truth (Phase A may have changed the open set).
-        val openByKey = dependencies.windows.openByKey()
-        val plan = ReconcilePlanner.plan(targetByKey.keys.toList(), openByKey.keys)
-        val targetKeys = targetByKey.keys.toList()
+    private suspend fun applyPass(request: SwitchRequest, profileName: String, state: PassState) {
+        val targetCount = state.targetByKey.size
 
         // PHASE B — close extras ONE AT A TIME. The platform never tears down frames in parallel;
-        // neither do we. Per-close timeout so a hung close can't wedge the reconciler.
-        val extras = (plan.toCloseKeys.mapNotNull { openByKey[it] } +
-            dependencies.windows.liveProjects().filter { dependencies.windows.keyOf(it) == null }).distinct()
-        val extrasToClose = extras.filter { project ->
-            if (project == primary || project.isDisposed) return@filter false
-            val key = dependencies.windows.keyOf(project)
-            key != primaryKey && (key == null || key !in targetByKey)
-        }
+        // neither do we. No per-close timeout: the public close runs synchronously on the EDT, so a
+        // coroutine timeout could not preempt it — it would only detach the engine from a
+        // still-running close (or a veto modal the user is answering) and race frame disposal.
+        val extrasToClose = (state.pendingCloseKeys.mapNotNull { state.openByKey[it] } + state.pendingNullExtras)
+            .distinct()
+            .filter { it != state.primary && !it.isDisposed }
         for (project in extrasToClose) {
             if (!isCurrent(request)) return
-            withTimeoutOrNull(CLOSE_TIMEOUT_MS) { dependencies.windows.closeProject(project) }
-                ?: log.warn("Profiles: close timed out for ${project.name}; continuing")
-            publishSwitchingSnapshot(request, profileName, targetKeys)
+            val key = dependencies.windows.keyOf(project)
+            when (dependencies.windows.close(project)) {
+                CloseOutcome.Closed -> key?.let { state.openByKey.remove(it) }
+                CloseOutcome.Refused -> {
+                    if (key != null) state.refusedCloseKeys.add(key) else state.refusedNullKey.add(project)
+                    log.warn("Profiles: close refused for ${project.name}; not retrying this switch")
+                }
+            }
+            state.progress.closing -= 1
+            publishSwitching(request, profileName, targetCount, state.progress)
         }
 
         // PHASE C — open remaining targets ONE AT A TIME. The gateway awaits each open's frame settle
         // before returning, so frames/tabs are constructed sequentially (fixes the meshed-toolbar bug).
-        val targetKeysToOpen = plan.toOpenKeys.filter { it != primaryKey }
-        for (key in targetKeysToOpen) {
+        // The pass ledger replaces per-open ground-truth rescans; the gateway still dedups internally
+        // against a project the user opened mid-pass.
+        for (key in state.plan.toOpenKeys) {
+            if (key == state.primaryKey || key in state.openByKey) continue
             if (!isCurrent(request)) return
-            val freshOpen = dependencies.windows.openByKey()
-            if (key in freshOpen) continue
-            val path = targetByKey[key] ?: continue
-            dependencies.windows.openInOwnFrameAsync(path)
-            publishSwitchingSnapshot(request, profileName, targetKeys)
+            val path = state.targetByKey[key] ?: continue
+            val opened = dependencies.windows.openInOwnFrame(path, key)
+            if (opened != null && !opened.isDisposed) {
+                state.openByKey[key] = opened
+                state.progress.opened += 1
+                publishSwitching(request, profileName, targetCount, state.progress)
+            }
         }
 
         // PHASE D — settle focus on the primary once.
-        if (!primary.isDisposed) dependencies.windows.focus(primary)
-        publishSwitchingSnapshot(request, profileName, targetKeys)
+        if (!state.primary.isDisposed) dependencies.windows.focus(state.primary)
     }
 
     private fun convergenceResult(targetKeys: List<String>, targetByKey: Map<String, Path>): ConvergenceResult {
@@ -271,14 +301,9 @@ class ProfileSwitchEngine {
         return ConvergenceResult(stillMissing, stillExtra)
     }
 
-    private fun publishSwitchingSnapshot(request: SwitchRequest, profileName: String, targetKeys: List<String>) {
+    private fun publishSwitching(request: SwitchRequest, profileName: String, targetCount: Int, progress: PassProgress) {
         if (!isCurrent(request)) return
-        val openByKey = dependencies.windows.openByKey()
-        val targetSet = targetKeys.toSet()
-        val openedCount = targetKeys.count { it in openByKey }
-        val closingCount = openByKey.keys.count { it !in targetSet } +
-            dependencies.windows.liveProjects().count { dependencies.windows.keyOf(it) == null }
-        publishStatus(SwitchStatus.Switching(profileName, openedCount, targetKeys.size, closingCount))
+        publishStatus(SwitchStatus.Switching(profileName, progress.opened, targetCount, progress.closing))
     }
 
     private fun commitActive(profileName: String) {
@@ -302,7 +327,6 @@ class ProfileSwitchEngine {
 
     private fun publishStatus(status: SwitchStatus) {
         _status.value = status
-        dependencies.markActivity()
     }
 
     private fun isCurrent(request: SwitchRequest): Boolean {
@@ -318,13 +342,29 @@ class ProfileSwitchEngine {
 
     private fun notify(content: String, type: NotificationType) = dependencies.notify(content, type)
 
+    /** Progress counters for one pass, maintained incrementally instead of re-scanning per operation. */
+    private class PassProgress(var opened: Int, var closing: Int)
+
+    /** Everything one pass's apply step works from — derived from the pass's single scan. */
+    private class PassState(
+        val targetByKey: LinkedHashMap<String, Path>,
+        val primaryKey: String,
+        val primary: ProjectWindowHandle,
+        val openByKey: LinkedHashMap<String, ProjectWindowHandle>,
+        val plan: ReconcilePlan,
+        val pendingCloseKeys: List<String>,
+        val pendingNullExtras: List<ProjectWindowHandle>,
+        val refusedCloseKeys: MutableSet<String>,
+        val refusedNullKey: MutableSet<ProjectWindowHandle>,
+        val progress: PassProgress,
+    )
+
     private data class ConvergenceResult(val missingKeys: List<String>, val extraNames: List<String>) {
         val converged: Boolean get() = missingKeys.isEmpty() && extraNames.isEmpty()
     }
 
     companion object {
         private const val MAX_PASSES = 3
-        private const val CLOSE_TIMEOUT_MS = 30_000L
 
         @JvmStatic
         fun getInstance(): ProfileSwitchEngine = service()

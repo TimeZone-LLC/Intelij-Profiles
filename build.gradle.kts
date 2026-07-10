@@ -8,7 +8,7 @@ plugins {
 }
 
 group = "art.arcane"
-version = "1.0.8"
+version = "1.0.9"
 
 dependencies {
     intellijPlatform {
@@ -39,13 +39,22 @@ intellijPlatform {
     }
 
     // `./gradlew verifyPlugin` checks binary compatibility across the supported IDE range.
-    // Fail only on real compatibility/structure problems; internal-API usage (the deliberate,
-    // documented veto-free forceCloseProjectAsync close, which has no public equivalent) is reported
-    // but accepted — the Marketplace allows it.
+    // The plugin uses only public, non-deprecated platform API, so fail on ANY verifier finding -
+    // internal / deprecated / experimental / scheduled-for-removal / non-extendable / override-only
+    // API usage, plus compatibility, structure, dependency and validity problems - keeping it
+    // Marketplace-clean and catching regressions the moment they land.
     pluginVerification {
         failureLevel = listOf(
+            VerifyPluginTask.FailureLevel.INTERNAL_API_USAGES,
+            VerifyPluginTask.FailureLevel.DEPRECATED_API_USAGES,
+            VerifyPluginTask.FailureLevel.SCHEDULED_FOR_REMOVAL_API_USAGES,
+            VerifyPluginTask.FailureLevel.EXPERIMENTAL_API_USAGES,
+            VerifyPluginTask.FailureLevel.NON_EXTENDABLE_API_USAGES,
+            VerifyPluginTask.FailureLevel.OVERRIDE_ONLY_API_USAGES,
             VerifyPluginTask.FailureLevel.COMPATIBILITY_PROBLEMS,
             VerifyPluginTask.FailureLevel.INVALID_PLUGIN,
+            VerifyPluginTask.FailureLevel.PLUGIN_STRUCTURE_WARNINGS,
+            VerifyPluginTask.FailureLevel.MISSING_DEPENDENCIES,
         )
         ides {
             recommended()

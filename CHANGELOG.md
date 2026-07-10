@@ -23,18 +23,24 @@
 ### Changed
 - Shared the profile-switch popup rows between the toolbar dropdown and the new quick-switch action
   (`ui/ProfilePopups`); unified user-facing balloons behind a single `Notifications` helper.
-- Reduced internal-API usage flagged by the Marketplace verifier to a single, unavoidable call.
-  Dropped the redundant `updateCustomComponent` override (the base `ExpandableComboAction` already
-  renders text/icon from the presentation) and now read the plugin's own version from a build-filtered
-  resource instead of a `@Internal` plugin-descriptor lookup. Only `forceCloseProjectAsync` (the
-  veto-free project close, which has no public equivalent) remains, on all supported builds.
+- Read the plugin's own version from a build-filtered resource instead of a `@Internal`
+  plugin-descriptor lookup, removing one source of internal-API usage.
 - Rewrote the profile-switch engine around a strictly serial reconcile pass.
 - Window focus now uses the public `WindowManager` instead of the internal `ProjectUtil.focusProjectWindow`.
-  The main-toolbar widget keeps its native `ExpandableComboAction` combo look, now rendering a
-  width-capped label so a long name/emoji can't crowd its neighbours. The only internal-API call the
-  Marketplace verifier reports is the veto-free `forceCloseProjectAsync` (no public equivalent on 253+),
-  isolated in `engine/ProjectWindows.kt` with a public `closeAndDispose` fallback; the forced-new-frame
-  open path also carries public fallbacks.
+- Rewrote the switch engine's reconcile pass for speed with many projects: canonical real-path keys
+  are memoized, the open-window set is scanned once per pass and maintained as a ledger, progress
+  counts update incrementally, and each open awaits a real frame-settle signal (frame visible +
+  bounded wait) instead of blind event-queue drains.
+- Rebuilt the main-toolbar widget on the public `CustomComponentAction` API (previously the
+  IDE-internal `ExpandableComboAction`); it now refreshes push-based from the engine's status flow,
+  repainting only itself instead of invalidating every toolbar in the IDE after each window
+  open/close.
+- Project close now uses the public `ProjectManager.closeAndDispose` path. Closes honor standard
+  close handling and can be refused (unsaved state, a plugin veto such as a running debug session);
+  a refused close is reported and the switch ends with a "did not fully apply" warning instead of
+  force-closing silently.
+- Tightened `verifyPlugin` to fail on any internal, deprecated, experimental, scheduled-for-removal,
+  non-extendable, or override-only API usage, plus structure, dependency, and compatibility problems.
 
 ### Fixed
 - Switching a profile no longer garbles the main toolbar / project tabs when the profile has many
@@ -43,11 +49,15 @@
   up to 32 concurrent opens/closes that raced frame and tab construction.
 - A long profile name or emoji can no longer blow out the toolbar widget width and crowd the
   Project/Branch widgets (the widget label is width-capped).
+- Profile switches no longer stutter the whole IDE: the engine stopped broadcasting an IDE-wide UI
+  refresh after every window open and close.
 
 ### Removed
 - Per-profile color. The color picker did nothing useful, so the whole color feature was removed — the
   settings color selector, the stored `color` field, and the JSON `color` key. Profiles keep their
   name, icon/emoji, and projects.
+- All internal and deprecated platform API usage (the internal `forceCloseProjectAsync` close and the
+  deprecated `loadAndOpenProject` fallback); the plugin now verifies clean with zero flagged usages.
 
 ## 1.0.1 - 2026-06-29
 

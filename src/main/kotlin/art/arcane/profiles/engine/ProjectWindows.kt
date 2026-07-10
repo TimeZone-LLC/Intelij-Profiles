@@ -11,26 +11,51 @@ import com.intellij.openapi.wm.WindowManager
 import com.intellij.platform.ide.progress.withBackgroundProgress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.nio.file.Path
+import java.util.Collections
+import java.util.WeakHashMap
 
 /**
  * Every platform window/project primitive the engine needs, in one place. Identity is canonical
  * real-path based (see [canonicalKey]); opening is dedup-then-open so an already-open project is
- * focused rather than duplicated; closing is veto-free force-close. This is the only file that
- * touches non-public project APIs.
+ * focused rather than duplicated; closing uses the standard public close path (saves everything,
+ * honors close vetoes). Only public, non-deprecated platform API is used.
  */
 internal interface ProjectWindowHandle {
     val name: String
     val isDisposed: Boolean
 }
 
+/** Result of a [ProjectWindowGateway.close] attempt. */
+internal enum class CloseOutcome {
+    /** The project was closed and disposed (or was already disposed). */
+    Closed,
+
+    /** The platform declined the close (a canClose veto, an unsaved-state refusal, or an error). */
+    Refused,
+}
+
 internal interface ProjectWindowGateway {
     fun liveProjects(): List<ProjectWindowHandle>
     fun keyOf(project: ProjectWindowHandle): String?
     fun openByKey(): Map<String, ProjectWindowHandle>
-    suspend fun openInOwnFrameAsync(path: Path): ProjectWindowHandle?
-    suspend fun closeProject(project: ProjectWindowHandle): Boolean
+
+    /**
+     * Open [path] in its own frame and await frame settle. [key] is the precomputed canonical key of
+     * [path] (from [ResolvedTarget.targetsByKey]) so the gateway never re-resolves it.
+     */
+    suspend fun openInOwnFrame(path: Path, key: String): ProjectWindowHandle?
+
+    /**
+     * Standard public close: saves documents and settings, runs canClose handlers (which may show a
+     * modal the user answers), disposes on success. Callers must NOT wrap this in a coroutine
+     * timeout: the close runs synchronously on the EDT, so a timeout cannot preempt it — it would
+     * only detach the caller from a still-running close, racing the platform and breaking the
+     * one-close-at-a-time invariant. A veto modal legitimately blocks until answered.
+     */
+    suspend fun close(project: ProjectWindowHandle): CloseOutcome
     suspend fun focus(project: ProjectWindowHandle)
     suspend fun withSwitchProgress(project: ProjectWindowHandle, title: String, action: suspend () -> Unit)
 }
@@ -44,21 +69,29 @@ internal object ProjectWindows : ProjectWindowGateway {
         override val isDisposed: Boolean get() = project.isDisposed
     }
 
+    /**
+     * Project -> canonical key. A live [Project]'s basePath is immutable, so this mapping can never
+     * go stale from opens/closes — freshness of the open SET still comes from re-reading
+     * [ProjectManager.getOpenProjects] on every scan. Weak keys let disposed projects be collected.
+     * Accepted limitation: renaming a project's directory on disk while it is open yields a stale
+     * key until the project is reopened.
+     */
+    private val keyCache: MutableMap<Project, String> = Collections.synchronizedMap(WeakHashMap())
+
     private fun rawLiveProjects(): List<Project> =
         ProjectManager.getInstance().openProjects.filter { !it.isDisposed && !it.isDefault }
 
     /** Currently open, real (non-default, non-disposed) projects — the reconciler's ground truth. */
     override fun liveProjects(): List<ProjectWindowHandle> = rawLiveProjects().map(::IdeProjectHandle)
 
-    /** True when [project]'s folder is the same real directory as [target] (symlink/case/`/private`-safe). */
-    private fun matches(target: Path, project: Project): Boolean {
-        val base = project.basePath ?: return false
-        return runCatching { canonicalKey(Path.of(base)) == canonicalKey(target) }.getOrDefault(false)
-    }
-
     /** Canonical key of an open [project] (its folder real-path), or null if it has no base dir. */
-    private fun keyOfProject(project: Project): String? =
-        project.basePath?.let { runCatching { canonicalKey(Path.of(it)) }.getOrNull() }
+    private fun keyOfProject(project: Project): String? {
+        keyCache[project]?.let { return it }
+        val base = project.basePath ?: return null
+        val key = runCatching { canonicalKey(Path.of(base)) }.getOrNull() ?: return null
+        keyCache[project] = key
+        return key
+    }
 
     override fun keyOf(project: ProjectWindowHandle): String? =
         (project as? IdeProjectHandle)?.project?.let(::keyOfProject)
@@ -74,31 +107,33 @@ internal object ProjectWindows : ProjectWindowGateway {
     }
 
     /**
-     * Open [path] in its OWN window and await it settling (frame created + native tab reconciliation
+     * Open [path] in its OWN window and await it settling (frame showing + native tab reconciliation
      * flushed), so the engine's serial loop constructs frames/tabs one at a time. If a project for
      * that folder is already open, focus it and return it. Returns null if the open failed.
      */
-    override suspend fun openInOwnFrameAsync(path: Path): ProjectWindowHandle? {
-        rawLiveProjects().firstOrNull { matches(path, it) }?.let {
-            val handle = IdeProjectHandle(it)
-            focus(handle)
-            return handle
+    override suspend fun openInOwnFrame(path: Path, key: String): ProjectWindowHandle? {
+        openByKey()[key]?.let {
+            focus(it)
+            return it
         }
         val task = OpenProjectTask.build().withForceOpenInNewFrame(true)
         val opened = try {
-            openInternal(path, task) ?: openPublicFallback(path)
+            openAsync(path, task)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             LOG.warn("Profiles: open failed for $path", e)
             null
         } ?: return null
-        awaitSettled(opened)
+        awaitFrameSettled(opened)
         return IdeProjectHandle(opened)
     }
 
-    /** Internal forced-new-frame open (no public equivalent on 253+); direct then open/import. */
-    private suspend fun openInternal(path: Path, task: OpenProjectTask): Project? {
+    /**
+     * Forced-new-frame open, public API only: direct open for known projects, then open/import for
+     * folders never opened on this machine (e.g. a profile imported from elsewhere, no `.idea`).
+     */
+    private suspend fun openAsync(path: Path, task: OpenProjectTask): Project? {
         val direct = try {
             ProjectManagerEx.getInstanceEx().openProjectAsync(path, task)
         } catch (e: CancellationException) {
@@ -110,61 +145,52 @@ internal object ProjectWindows : ProjectWindowGateway {
         return direct ?: ProjectUtil.openOrImportAsync(path, task)
     }
 
-    /** Public last-resort open (may reuse a frame). Only reached if the internal paths are gone. */
-    private suspend fun openPublicFallback(path: Path): Project? =
-        try {
-            @Suppress("DEPRECATION")
-            ProjectManager.getInstance().loadAndOpenProject(path.toString())
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            LOG.warn("Profiles: public fallback open failed for $path", e)
-            null
-        }
-
     /**
-     * Let the just-opened [project]'s frame settle before the next open starts. The open already awaited
-     * project/frame creation; here we drain the EDT twice (public API only, no internal startup hooks) so
-     * the platform's native window/tab reconciliation (posted via invokeLater during open) runs to
-     * completion. Serial opening plus this drain is what stops the meshed toolbar/tabs.
+     * Let the just-opened [project]'s frame settle before the next open starts. First wait (bounded)
+     * for the project frame to actually be showing — the real precondition for the platform's native
+     * window/tab reconciliation — then drain the EDT twice so the reconciliation work the open posted
+     * via invokeLater (and anything that first batch itself posted) runs to completion. Serial
+     * opening plus this settle is what stops the meshed toolbar/tabs.
      */
-    private suspend fun awaitSettled(project: Project) {
+    private suspend fun awaitFrameSettled(project: Project) {
         if (project.isDisposed) return
+        val deadlineNanos = System.nanoTime() + FRAME_SETTLE_TIMEOUT_NANOS
+        while (System.nanoTime() < deadlineNanos) {
+            if (project.isDisposed) return
+            val showing = withContext(Dispatchers.EDT) {
+                WindowManager.getInstance().getFrame(project)?.isShowing == true
+            }
+            if (showing) break
+            delay(FRAME_POLL_MS)
+        }
         withContext(Dispatchers.EDT) { /* drain EDT: run tab reconciliation queued during open */ }
         withContext(Dispatchers.EDT) { /* drain again: run anything the first drain scheduled */ }
     }
 
-    /** Force-close [project]: veto-free, no save/confirm dialog; awaits dispose. Returns success. */
-    override suspend fun closeProject(project: ProjectWindowHandle): Boolean {
-        val ideProject = (project as? IdeProjectHandle)?.project ?: return false
-        if (ideProject.isDisposed) return true
-        val ex = ProjectManagerEx.getInstanceEx()
-        suspend fun attempt(save: Boolean): Boolean =
+    /**
+     * Close [project] via the standard public path. [ProjectManager.closeAndDispose] saves all
+     * documents and project settings itself and runs canClose vetoes before disposing, so no
+     * pre-save is needed here. Runs on the EDT (the platform close asserts write-intent access).
+     */
+    override suspend fun close(project: ProjectWindowHandle): CloseOutcome {
+        val ideProject = (project as? IdeProjectHandle)?.project ?: return CloseOutcome.Refused
+        if (ideProject.isDisposed) return CloseOutcome.Closed
+        return withContext(Dispatchers.EDT) {
+            if (ideProject.isDisposed) return@withContext CloseOutcome.Closed
             try {
-                ex.forceCloseProjectAsync(ideProject, save)
+                if (ProjectManager.getInstance().closeAndDispose(ideProject)) {
+                    CloseOutcome.Closed
+                } else {
+                    CloseOutcome.Refused
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                LOG.warn("Profiles: forceClose(save=$save) failed for ${ideProject.name}", e)
-                false
-            }
-        if (attempt(true) || ideProject.isDisposed) return true
-        if (attempt(false) || ideProject.isDisposed) return true
-        // Public last-resort (may prompt): only reached if the internal veto-free close is unavailable.
-        return closePublicFallback(ideProject)
-    }
-
-    private suspend fun closePublicFallback(project: Project): Boolean =
-        withContext(Dispatchers.EDT) {
-            try {
-                ProjectManager.getInstance().closeAndDispose(project)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                LOG.warn("Profiles: public close fallback failed for ${project.name}", e)
-                false
+                LOG.warn("Profiles: close failed for ${ideProject.name}", e)
+                CloseOutcome.Refused
             }
         }
+    }
 
     override suspend fun focus(project: ProjectWindowHandle) {
         val ideProject = (project as? IdeProjectHandle)?.project ?: return
@@ -196,4 +222,7 @@ internal object ProjectWindows : ProjectWindowGateway {
             }
         }
     }
+
+    private const val FRAME_POLL_MS = 50L
+    private const val FRAME_SETTLE_TIMEOUT_NANOS = 2_000_000_000L
 }

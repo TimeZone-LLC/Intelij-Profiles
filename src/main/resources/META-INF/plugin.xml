@@ -7,7 +7,7 @@
         <p>Group your projects into named sets &mdash; Work, Home, a client, a side project &mdash; or whatever you want to name them, and
         switch between them from one dropdown in the main toolbar. Pick a profile, and it opens that
         profile's projects, each in its own window, and closes the ones that aren't in it, so your open
-        windows always match whatever you're working on. &mdash; it uses the project tabs feature in your IDE.</p>
+        windows always match whatever you're working on.</p>
 
         <p>It's a profile switcher in the plain sense: many projects per profile, and you switch to them
         by switching profiles. These are your real, separate projects &mdash; never merged into one
@@ -26,7 +26,7 @@
         <ul>
           <li>Group any number of projects into a profile.</li>
           <li>One click switches the whole set: opens the profile's projects, closes the rest.</li>
-          <li>Give each profile a color and an icon (a built-in icon or your own emoji), shown in the toolbar.</li>
+          <li>Give each profile an icon (a built-in icon or your own emoji), shown in the toolbar.</li>
           <li>Create a profile from the projects you already have open, or by picking folders.</li>
           <li><b>Bulk import</b> &mdash; point at a folder of repos and create a profile per subfolder,
           with checkboxes to pick exactly what to include.</li>

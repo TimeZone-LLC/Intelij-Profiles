@@ -20,9 +20,9 @@ configurations, indexes, branches and open files are all kept exactly as you lef
 
 - Group any number of projects into a profile.
 - One click switches the whole set: opens the profile's projects, closes the rest.
-- Give each profile a color and an icon — a built-in icon or your own emoji — shown in the toolbar.
+- Give each profile an icon — a built-in icon or your own emoji — shown in the toolbar.
 - Create a profile from the projects you already have open, or by picking folders.
-- Manage profiles — rename, recolor, add/remove projects, delete — under Settings > Tools > Profiles.
+- Manage profiles — rename, add/remove projects, reorder, duplicate, delete — under Settings > Tools > Profiles.
 - Light on memory: only the active profile stays open.
 - Switch as fast as you like; it settles on your last pick.
 
@@ -37,7 +37,7 @@ WebStorm, PyCharm, GoLand, and the rest.
 3. Now switch: pick a profile from the dropdown and your windows swap to that set.
 
 No project open yet? Use **New Profile Workspace** on the Welcome screen to pick folders and open them
-as a profile. Fine-tune colors, icons and membership any time under **Settings > Tools > Profiles**.
+as a profile. Fine-tune icons and membership any time under **Settings > Tools > Profiles**.
 
 ## Install
 

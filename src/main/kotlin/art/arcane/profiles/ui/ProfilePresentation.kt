@@ -1,5 +1,6 @@
 package art.arcane.profiles.ui
 
+import art.arcane.profiles.engine.SwitchStatus
 import art.arcane.profiles.model.Profile
 import com.intellij.icons.AllIcons
 import javax.swing.Icon
@@ -48,6 +49,21 @@ object ProfilePresentation {
     /** The toolbar icon: none when an emoji is shown in the label, otherwise the profile's [icon]. */
     fun toolbarIcon(profile: Profile): Icon? =
         if (emoji(profile) != null) null else icon(profile)
+
+    /**
+     * The main-toolbar text while [status] is in flight: the target name capped to [maxChars] (same
+     * budget as [toolbarLabel]) with a trailing ellipsis that reads as activity, not truncation.
+     */
+    fun switchingLabel(status: SwitchStatus.Switching, maxChars: Int = TOOLBAR_MAX_LABEL_CHARS): String {
+        val name = status.targetProfileName.trim()
+        val shown = if (name.length <= maxChars) name else name.take(maxChars).trimEnd()
+        return "Switching to $shown…"
+    }
+
+    /** Tooltip with the live progress counts for an in-flight switch. */
+    fun switchingTooltip(status: SwitchStatus.Switching): String =
+        "Switching to ${status.targetProfileName}: " +
+            "${status.openedCount}/${status.targetCount} open, ${status.closingCount} closing"
 
     /** The first user-perceived character (grapheme cluster) of [s], or null if blank. */
     fun firstGrapheme(s: String?): String? {

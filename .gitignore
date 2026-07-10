@@ -7,3 +7,9 @@ OUT/
 .kotlin/
 
 .intellijPlatform/
+
+CLAUDE.md
+
+.claude/
+
+.codegraph/

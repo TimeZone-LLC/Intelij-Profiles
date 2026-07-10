@@ -1,5 +1,6 @@
 package art.arcane.profiles.ui
 
+import art.arcane.profiles.engine.SwitchStatus
 import art.arcane.profiles.model.Profile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -40,5 +41,27 @@ class ProfilePresentationTest {
     @Test
     fun toolbarIconIsNullForEmojiProfile() {
         assertNull(ProfilePresentation.toolbarIcon(profile("Home", icon = "🏠")))
+    }
+
+    @Test
+    fun switchingLabelShowsShortTargetNameWithProgressEllipsis() {
+        val status = SwitchStatus.Switching("Work", openedCount = 1, targetCount = 3, closingCount = 2)
+        assertEquals("Switching to Work…", ProfilePresentation.switchingLabel(status))
+    }
+
+    @Test
+    fun switchingLabelCapsLongTargetName() {
+        val status = SwitchStatus.Switching("A really really long profile name", 0, 5, 0)
+        val label = ProfilePresentation.switchingLabel(status, maxChars = 10)
+        assertTrue("label='$label'", label.startsWith("Switching to "))
+        assertTrue("label='$label'", label.endsWith("…"))
+        val namePortion = label.removePrefix("Switching to ").removeSuffix("…")
+        assertTrue("name='$namePortion'", namePortion.length <= 10)
+    }
+
+    @Test
+    fun switchingTooltipShowsLiveCounts() {
+        val status = SwitchStatus.Switching("Work", openedCount = 2, targetCount = 5, closingCount = 1)
+        assertEquals("Switching to Work: 2/5 open, 1 closing", ProfilePresentation.switchingTooltip(status))
     }
 }
